@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flappy Fird — Free Browser Game</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:grid;place-items:center;background:linear-gradient(#9be4ff,#e8f8ff);font-family:system-ui,Arial,sans-serif;color:#17324d}
+  .wrap{width:min(94vw,440px);text-align:center}
+  h1{margin:10px 0 4px;font-size:28px}
+  p{margin:4px 0 12px}
+  canvas{width:100%;height:auto;border:4px solid #17324d;border-radius:18px;background:#8bdcff;display:block;touch-action:manipulation;box-shadow:0 10px 28px #24506a33}
+  .controls{display:flex;gap:10px;justify-content:center;margin:12px 0}
+  button{border:0;border-radius:12px;padding:11px 18px;background:#17324d;color:white;font-weight:700;font-size:16px}
+  button:focus-visible{outline:3px solid #ffbf47;outline-offset:3px}
+  .note{font-size:12px;color:#35536b}
+  .leaderboard{margin:14px 0;padding:14px;background:#ffffffd9;border:2px solid #17324d;border-radius:14px;text-align:left}
+  .leaderboard h2{margin:0 0 8px;font-size:19px;text-align:center}
+  .leaderboard ol{margin:0;padding-left:28px}
+  .leaderboard li{padding:4px 0;font-weight:600}
+  .leaderboard .empty{font-size:13px;text-align:center;color:#476477}
+  .ad-slot{margin:14px auto 0;min-height:70px;border:2px dashed #8ba8b8;border-radius:12px;display:grid;place-items:center;background:#ffffff88;color:#476477;font-size:13px}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <h1>🐤 Flappy Fird</h1>
+  <p>Tap, click, or press Space to fly through the gaps!</p>
+  <canvas id="game" width="400" height="560" aria-label="Sky Hopper game"></canvas>
+  <div class="controls">
+    <button id="start">Start / Restart</button>
+    <button id="flap">Fly!</button>
+  </div>
+  <p class="note">Tip: short taps give you more control. Avoid the green towers.</p>
+  <section class="leaderboard" aria-live="polite">
+    <h2>🏆 Best Scores — This Device</h2>
+    <ol id="leaderboard"><li class="empty">Your scores will appear here after you play.</li></ol>
+  </section>
+  <div class="ad-slot">Advertisement space — add an approved ad unit here later</div>
+</main>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W=canvas.width,H=canvas.height;
+  let bird, pipes, score, best=0, frame, state='ready';
+  const gap=154, pipeW=62, speed=2.45;
+  const scoresKey='flappyFirdLocalScoresV1';
+  function loadScores(){
+    try{
+      const data=JSON.parse(localStorage.getItem(scoresKey)||'[]');
+      return Array.isArray(data)?data.filter(x=>x&&Number.isFinite(x.score)).slice(0,5):[];
+    }catch(_){return [];}
+  }
+  function renderScores(){
+    const list=document.getElementById('leaderboard');
+    const scores=loadScores();
+    list.innerHTML='';
+    if(!scores.length){
+      const li=document.createElement('li');li.className='empty';
+      li.textContent='Your scores will appear here after you play.';list.appendChild(li);return;
+    }
+    scores.forEach((entry,i)=>{
+      const li=document.createElement('li');
+      li.textContent=(entry.name||'Player')+' — '+entry.score;
+      list.appendChild(li);
+    });
+  }
+  function saveScore(value){
+    if(value<=0)return;
+    const scores=loadScores();
+    scores.push({name:'Player',score:value});
+    scores.sort((a,b)=>b.score-a.score);
+    try{localStorage.setItem(scoresKey,JSON.stringify(scores.slice(0,5)));}catch(_){}
+    renderScores();
+  }
+  // Sound effects are generated in the browser (no audio files needed).
+  let audioCtx=null, soundReady=false;
+  function unlockSound(){
+    if(!audioCtx){
+      const AudioContext=window.AudioContext||window.webkitAudioContext;
+      if(AudioContext) audioCtx=new AudioContext();
+    }
+    if(audioCtx && audioCtx.state==='suspended') audioCtx.resume();
+    soundReady=!!audioCtx;
+  }
+  function tone(freq, duration, type='sine', volume=0.045, slide=0){
+    if(!soundReady||!audioCtx)return;
+    const osc=audioCtx.createOscillator(), gain=audioCtx.createGain();
+    const now=audioCtx.currentTime;
+    osc.type=type; osc.frequency.setValueAtTime(freq,now);
+    if(slide) osc.frequency.exponentialRampToValueAtTime(Math.max(40,freq+slide),now+duration);
+    gain.gain.setValueAtTime(volume,now);
+    gain.gain.exponentialRampToValueAtTime(0.001,now+duration);
+    osc.connect(gain);gain.connect(audioCtx.destination);
+    osc.start(now);osc.stop(now+duration);
+  }
+  function playFlap(){tone(520,.09,'triangle',.035,190);}
+  function playScore(){tone(660,.10,'sine',.045,180);setTimeout(()=>tone(880,.13,'sine',.04,120),85);}
+  function playHit(){tone(190,.24,'sawtooth',.05,-110);}
+  function reset(){
+    bird={x:92,y:260,vy:0,r:14};
+    pipes=[]; score=0; frame=0; state='playing';
+    pipes.push(makePipe(W+40));
+  }
+  function makePipe(x){
+    const top=75+Math.random()*235;
+    return {x,top,passed:false};
+  }
+  function flap(){
+    unlockSound();
+    if(state!=='playing'){reset(); bird.vy=-5.8; playFlap(); return;}
+    bird.vy=-5.8; playFlap();
+  }
+  function end(){
+    if(state==='playing'){
+      playHit();
+      saveScore(score);
+    }
+    state='over';best=Math.max(best,score);
+  }
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    // sky and soft clouds
+    const sky=ctx.createLinearGradient(0,0,0,H);
+    sky.addColorStop(0,'#77d8ff');sky.addColorStop(1,'#d8f6ff');
+    ctx.fillStyle=sky;ctx.fillRect(0,0,W,H);
+    ctx.fillStyle='#ffffffaa';
+    [[55,90,28],[245,145,35],[330,55,22]].forEach(([x,y,r])=>{
+      ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.arc(x+r*.8,y+5,r*.8,0,Math.PI*2);ctx.fill();
+    });
+    // distant hills
+    ctx.fillStyle='#8bd39a';ctx.beginPath();ctx.moveTo(0,480);
+    for(let x=0;x<=W;x+=40)ctx.quadraticCurveTo(x+20,430+(x%80),x+40,480);
+    ctx.lineTo(W,H);ctx.lineTo(0,H);ctx.fill();
+    // ground
+    ctx.fillStyle='#e8c46b';ctx.fillRect(0,520,W,40);
+    ctx.fillStyle='#9bce67';ctx.fillRect(0,520,W,8);
+    // obstacles
+    pipes.forEach(p=>{
+      const bottomY=p.top+gap;
+      // Glossy, textured green obstacle poles
+      const poleGrad=ctx.createLinearGradient(p.x,0,p.x+pipeW,0);
+      poleGrad.addColorStop(0,'#12683d');
+      poleGrad.addColorStop(.18,'#2eaa60');
+      poleGrad.addColorStop(.48,'#70e08b');
+      poleGrad.addColorStop(.72,'#279653');
+      poleGrad.addColorStop(1,'#105b37');
+      ctx.fillStyle=poleGrad;ctx.fillRect(p.x,0,pipeW,p.top);
+      ctx.fillRect(p.x,bottomY,pipeW,H-40-bottomY);
+      // Subtle repeated ridges and highlights
+      ctx.save();
+      ctx.beginPath();ctx.rect(p.x,0,pipeW,p.top);ctx.rect(p.x,bottomY,pipeW,H-40-bottomY);ctx.clip();
+      ctx.globalAlpha=.18;ctx.fillStyle='#e4ffe9';
+      for(let y=12;y<H;y+=24){ctx.fillRect(p.x+7,y,pipeW-20,2);}
+      ctx.globalAlpha=.22;ctx.fillStyle='#073f27';
+      for(let y=24;y<H;y+=24){ctx.fillRect(p.x+7,y,pipeW-20,1);}
+      ctx.globalAlpha=.28;ctx.fillStyle='#ffffff';ctx.fillRect(p.x+10,0,4,p.top);ctx.fillRect(p.x+10,bottomY,4,H-bottomY-40);
+      ctx.restore();
+      // Thick collars at each opening
+      const capGrad=ctx.createLinearGradient(p.x,p.top-16,p.x,p.top);
+      capGrad.addColorStop(0,'#8af0a0');capGrad.addColorStop(.45,'#39bd6d');capGrad.addColorStop(1,'#167343');
+      ctx.fillStyle=capGrad;ctx.fillRect(p.x-5,p.top-16,pipeW+10,16);
+      ctx.fillRect(p.x-5,bottomY,pipeW+10,16);
+      ctx.strokeStyle='#0c6739';ctx.lineWidth=2;
+      ctx.strokeRect(p.x-5,p.top-16,pipeW+10,16);
+      ctx.strokeRect(p.x-5,bottomY,pipeW+10,16);
+      ctx.fillStyle='#b5ffc2';ctx.fillRect(p.x+2,p.top-13,pipeW-4,3);
+      ctx.fillRect(p.x+2,bottomY+2,pipeW-4,3);
+    });
+    // bird
+    ctx.save();ctx.translate(bird.x,bird.y);ctx.rotate(Math.max(-.35,Math.min(.65,bird.vy*.06)));
+    ctx.fillStyle='#ffbd36';ctx.beginPath();ctx.arc(0,0,bird.r,0,Math.PI*2);ctx.fill();
+    // Medium-sized feathered wing with a smooth, natural flap.
+    const wingPhase = Math.sin(performance.now()/85);
+    ctx.save();
+    ctx.translate(-5,3);
+    ctx.rotate(-0.12 + wingPhase*0.48);
+    // Main wing shape
+    ctx.fillStyle='#e99528';
+    ctx.beginPath();
+    ctx.moveTo(5,1);
+    ctx.quadraticCurveTo(-1,-8,-15,-7);
+    ctx.quadraticCurveTo(-13,1,-8,7);
+    ctx.quadraticCurveTo(0,8,5,1);
+    ctx.fill();
+    // Soft feather separations
+    ctx.strokeStyle='#c8751c';
+    ctx.lineWidth=1.15;
+    ctx.lineCap='round';
+    ctx.beginPath();
+    ctx.moveTo(1,2);ctx.quadraticCurveTo(-6,-2,-12,-5);
+    ctx.moveTo(-1,4);ctx.quadraticCurveTo(-7,2,-12,0);
+    ctx.moveTo(-3,5);ctx.quadraticCurveTo(-7,5,-10,4);
+    ctx.stroke();
+    // Small highlight along the upper feather edge
+    ctx.strokeStyle='#ffd078';
+    ctx.lineWidth=1.3;
+    ctx.beginPath();ctx.moveTo(2,0);ctx.quadraticCurveTo(-4,-6,-11,-6);ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle='white';ctx.beginPath();ctx.arc(6,-5,5,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#17324d';ctx.beginPath();ctx.arc(8,-5,2,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#f07838';ctx.beginPath();ctx.moveTo(12,1);ctx.lineTo(22,4);ctx.lineTo(12,7);ctx.fill();
+    ctx.restore();
+    // score
+    ctx.textAlign='center';ctx.font='bold 34px system-ui';ctx.lineWidth=4;ctx.strokeStyle='#17324d';ctx.fillStyle='white';
+    ctx.strokeText(score,W/2,52);ctx.fillText(score,W/2,52);
+    if(state!=='playing'){
+      ctx.fillStyle='#102b42cc';ctx.fillRect(35,205,330,130);
+      ctx.fillStyle='white';ctx.textAlign='center';ctx.font='bold 25px system-ui';
+      ctx.fillText(state==='ready'?'Ready to fly?':'Game over!',W/2,250);
+      ctx.font='16px system-ui';
+      ctx.fillText(state==='ready'?'Tap Start or press Space':'Score: '+score+'   Best: '+best,W/2,282);
+      ctx.fillText(state==='ready'?'':'Press Start to try again',W/2,309);
+    }
+  }
+  function update(){
+    if(state==='playing'){
+      frame++;bird.vy+=.29;bird.y+=bird.vy;
+      if(frame%100===0)pipes.push(makePipe(W+10));
+      pipes.forEach(p=>{
+        p.x-=speed;
+        if(!p.passed&&p.x+pipeW<bird.x){p.passed=true;score++;playScore();}
+        const hitX=bird.x+bird.r>p.x&&bird.x-bird.r<p.x+pipeW;
+        if(hitX&&(bird.y-bird.r<p.top||bird.y+bird.r>p.top+gap))end();
+      });
+      pipes=pipes.filter(p=>p.x+pipeW>-10);
+      if(bird.y+bird.r>520||bird.y-bird.r<0)end();
+    }
+    draw();requestAnimationFrame(update);
+  }
+  document.getElementById('start').addEventListener('click',()=>{unlockSound();reset();});
+  document.getElementById('flap').addEventListener('click',flap);
+  canvas.addEventListener('pointerdown',flap);
+  window.addEventListener('keydown',e=>{if(e.code==='Space'||e.code==='ArrowUp'){e.preventDefault();flap();}});
+  bird={x:92,y:260,vy:0,r:14};pipes=[];score=0;renderScores();draw();requestAnimationFrame(update);
+})();
+</script>
+</body>
+</html>
